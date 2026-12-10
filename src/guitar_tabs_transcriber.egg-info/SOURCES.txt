@@ -1,0 +1,14 @@
+README.md
+pyproject.toml
+src/guitar_tabs_transcriber.egg-info/PKG-INFO
+src/guitar_tabs_transcriber.egg-info/SOURCES.txt
+src/guitar_tabs_transcriber.egg-info/dependency_links.txt
+src/guitar_tabs_transcriber.egg-info/requires.txt
+src/guitar_tabs_transcriber.egg-info/top_level.txt
+src/guitar_tabs_transcriber/audio/__init__.py
+src/guitar_tabs_transcriber/audio/audio_device_test.py
+src/guitar_tabs_transcriber/audio/buffer.py
+src/guitar_tabs_transcriber/audio/device.py
+src/guitar_tabs_transcriber/audio/models.py
+src/guitar_tabs_transcriber/audio/stream.py
+tests/test_device.py

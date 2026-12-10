@@ -1,0 +1,10 @@
+Metadata-Version: 2.4
+Name: guitar-tabs-transcriber
+Version: 0.1.0
+Summary: Automatic guitar performance transcription system
+Requires-Python: >=3.14
+Requires-Dist: numpy
+Requires-Dist: scipy
+Requires-Dist: sounddevice
+Requires-Dist: PySide6
+Requires-Dist: pyqtgraph
