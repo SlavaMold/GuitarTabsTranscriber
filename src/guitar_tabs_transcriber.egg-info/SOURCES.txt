@@ -7,6 +7,7 @@ src/guitar_tabs_transcriber.egg-info/requires.txt
 src/guitar_tabs_transcriber.egg-info/top_level.txt
 src/guitar_tabs_transcriber/audio/__init__.py
 src/guitar_tabs_transcriber/audio/audio_device_test.py
+src/guitar_tabs_transcriber/audio/backend.py
 src/guitar_tabs_transcriber/audio/buffer.py
 src/guitar_tabs_transcriber/audio/device.py
 src/guitar_tabs_transcriber/audio/models.py

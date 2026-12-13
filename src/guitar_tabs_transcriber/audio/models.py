@@ -1,7 +1,7 @@
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 
 @dataclass
@@ -25,7 +25,23 @@ class AudioConfiguration:
 
 @dataclass
 class AudioBlock:
-    samples: np.ndarray
+    """Samples with the raw device time and their position in the stream."""
+
+    samples: NDArray[np.float32]
     samplerate: int
     channels: int
-    timestamp: Any
+    timestamp: float
+    sample_index: int
+
+    @property
+    def elapsed_seconds(self) -> float:
+        """Position on the sample timeline since the stream started."""
+        return self.sample_index / self.samplerate
+
+
+@dataclass(frozen=True)
+class AudioStreamStats:
+    received_frames: int
+    dropped_blocks: int
+    dropped_frames: int
+    input_overflows: int
