@@ -30,6 +30,13 @@ class VideoRecorder(QObject):
     def stopping(self) -> bool:
         return self._stopping
 
+    @property
+    def recording(self) -> bool:
+        return (
+            self.busy and not self.stopping
+            and self._recorder.recorderState() == QMediaRecorder.RecorderState.RecordingState
+        )
+
     def start(self, *, stem: str | None = None) -> None:
         if self.busy:
             raise RuntimeError("Видеозапись уже запущена.")
@@ -67,7 +74,10 @@ class VideoRecorder(QObject):
             self._recorder.stop()
 
     def _on_state_changed(self, state: QMediaRecorder.RecorderState) -> None:
-        if self.busy and state == QMediaRecorder.RecorderState.StoppedState:
+        if not self.busy:
+            return
+        self.changed.emit()
+        if state == QMediaRecorder.RecorderState.StoppedState:
             # The backend can report an encoder error alongside this state change.
             QTimer.singleShot(0, self._finish)
 

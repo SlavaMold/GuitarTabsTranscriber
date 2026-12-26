@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 .idea/
 .vscode/
+/dist/
 /export/vaw/
 /export/video/
 /export/.recording-sessions.sqlite3*
+/export/*.gttscene

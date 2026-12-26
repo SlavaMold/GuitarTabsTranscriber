@@ -2,11 +2,13 @@ import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Slot
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import QEvent, QObject, Qt, Slot
+from PySide6.QtGui import QCloseEvent, QIcon, QImage, QKeySequence
 from PySide6.QtMultimedia import QMediaCaptureSession, QMediaDevices
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
+    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -14,6 +16,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -22,9 +25,12 @@ from ..audio.backend import sd
 from ..audio.device import AudioDeviceManager
 from ..audio.models import AudioConfiguration
 from ..recording_session import reserve_session_name
+from ..scene import SCENE_EXTENSION, load_scene, save_scene
 from ..video.recorder import VideoRecorder
+from . import APP_NAME, ICON_PATH
 from .camera_preview import CameraPreview
 from .devices_dialog import DevicesDialog
+from .frame_monitor import FrameMonitor
 from .recording_thread import RecordingThread
 from .styles import WORKSPACE_STYLE
 from .tracks_panel import TracksPanel
@@ -42,7 +48,8 @@ class SessionRecording:
 class MainWindow(QMainWindow):
     def __init__(self, output_directory: Path) -> None:
         super().__init__()
-        self.setWindowTitle("GuitarToTabs Transcriber")
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(QIcon(str(ICON_PATH)))
         self.resize(1080, 760)
         self.setMinimumSize(720, 560)
         self._output_directory = output_directory
@@ -50,15 +57,35 @@ class MainWindow(QMainWindow):
         self._recording: RecordingThread | None = None
         self._session_recording: SessionRecording | None = None
         self._close_after_recording = False
+        self._audio_stopping = False
+        self._paused_modes: tuple[str, ...] = ()
+        self._scene_path: Path | None = None
 
         self._session = QMediaCaptureSession(self)
         self._preview = CameraPreview(self._session)
         self._preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self._preview.failed.connect(self._on_camera_error)
+        self._frame_monitor = FrameMonitor()
+        self._monitor_source = QStackedWidget()
+        self._monitor_source.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self._monitor_source.addWidget(self._preview)
+        self._monitor_source.addWidget(self._frame_monitor)
         self._video = VideoRecorder(self._session, output_directory.parent / "video")
         self._video.changed.connect(self._update_video_controls)
         self._video.finished.connect(self._video_finished)
 
+        scene = self.menuBar().addMenu("&Сцена")
+        self._open_scene_action = scene.addAction("Открыть сцену…", self._open_scene)
+        self._open_scene_action.setShortcut(QKeySequence.StandardKey.Open)
+        self._export_scene_action = scene.addAction("Экспорт сцены…", self._export_scene)
+        self._export_scene_action.setShortcut(QKeySequence.StandardKey.Save)
+        scene.addSeparator()
+        self._undo_action = scene.addAction("Отменить правку")
+        self._undo_action.setShortcut(QKeySequence.StandardKey.Undo)
+        self._undo_action.setEnabled(False)
+        self._redo_action = scene.addAction("Повторить правку")
+        self._redo_action.setShortcut(QKeySequence.StandardKey.Redo)
+        self._redo_action.setEnabled(False)
         options = self.menuBar().addMenu("&Параметры")
         self._devices_action = options.addAction("&Устройства…")
         self._devices_action.triggered.connect(self._select_devices)
@@ -73,12 +100,33 @@ class MainWindow(QMainWindow):
         self._session_button = QPushButton("Начать общую запись")
         self._session_button.setObjectName("sessionButton")
         self._session_button.clicked.connect(self._toggle_session_recording)
+        self._pause_button = QPushButton("Пауза записи")
+        self._pause_button.clicked.connect(self._toggle_recording_pause)
+        self._pause_button.hide()
         self._status = QLabel()
         self._status.setObjectName("recordingStatus")
         self._status.setTextFormat(Qt.TextFormat.PlainText)
         self._status.setWordWrap(True)
 
         self._build_workspace()
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        kind = event.type()
+        if (
+            kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+            and event.key() == Qt.Key.Key_Space
+            and event.modifiers() == Qt.KeyboardModifier.NoModifier
+            and isinstance(watched, QWidget)
+            and watched.window() is self
+            and QApplication.activePopupWidget() is None
+            and QApplication.activeModalWidget() is None
+        ):
+            event.accept()
+            if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                self._tracks.toggle_playback()
+            return True
+        return super().eventFilter(watched, event)
 
     def _build_workspace(self) -> None:
         workspace = QWidget(self)
@@ -98,12 +146,15 @@ class MainWindow(QMainWindow):
         monitor_title.setObjectName("sectionTitle")
         monitor_header.addWidget(monitor_title)
         monitor_header.addStretch()
+        self._live_button = QPushButton("К камере")
+        self._live_button.hide()
+        monitor_header.addWidget(self._live_button)
         monitor_header.addWidget(self._devices_button)
         monitor_layout.addLayout(monitor_header)
 
         cameras = QHBoxLayout()
         cameras.setSpacing(12)
-        for name, preview in (("Камера 1", self._preview), ("Камера 2", None)):
+        for name, preview in (("Камера 1", self._monitor_source), ("Камера 2", None)):
             panel = QVBoxLayout()
             panel.setSpacing(6)
             title = QLabel(name)
@@ -113,6 +164,7 @@ class MainWindow(QMainWindow):
             canvas.setObjectName("cameraCanvas")
             canvas.setMinimumHeight(100)
             if preview is not None:
+                self._monitor_label = title
                 canvas_layout = QVBoxLayout(canvas)
                 canvas_layout.setContentsMargins(2, 2, 2, 2)
                 canvas_layout.addWidget(preview)
@@ -127,6 +179,13 @@ class MainWindow(QMainWindow):
         tracks_layout.setContentsMargins(14, 12, 14, 14)
         tracks_layout.setSpacing(10)
         self._tracks = TracksPanel(self._output_directory, self._output_directory.parent / "video")
+        self._tracks.preview_frame.connect(self._show_frame)
+        self._tracks.live_requested.connect(self._show_live_monitor)
+        self._tracks.playback_error.connect(self._show_status)
+        self._tracks.history_changed.connect(self._update_scene_history)
+        self._undo_action.triggered.connect(self._tracks.undo)
+        self._redo_action.triggered.connect(self._tracks.redo)
+        self._live_button.clicked.connect(self._tracks.show_live)
         tracks_layout.addWidget(self._tracks, 1)
 
         controls = QHBoxLayout()
@@ -134,10 +193,79 @@ class MainWindow(QMainWindow):
         controls.addWidget(self._audio_button)
         controls.addWidget(self._video_button)
         controls.addWidget(self._session_button)
+        controls.addWidget(self._pause_button)
         controls.addWidget(self._status, 1)
         tracks_layout.addLayout(controls)
         layout.addWidget(tracks, 1)
         self.setCentralWidget(workspace)
+
+    @Slot(bool, bool)
+    def _update_scene_history(self, can_undo: bool, can_redo: bool) -> None:
+        self._undo_action.setEnabled(can_undo)
+        self._redo_action.setEnabled(can_redo)
+
+    @Slot()
+    def _export_scene(self) -> None:
+        initial = self._scene_path or self._output_directory.parent / f"scene{SCENE_EXTENSION}"
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "Экспорт сцены", str(initial), f"Сцена GuitarToTabs (*{SCENE_EXTENSION})",
+        )
+        if not filename:
+            return
+        path = Path(filename)
+        if path.suffix.lower() != SCENE_EXTENSION:
+            path = path.with_name(path.name + SCENE_EXTENSION)
+            if path.exists() and QMessageBox.question(
+                self, "Экспорт сцены", f"Заменить файл {path.name}?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel,
+            ) != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            save_scene(path, self._tracks.scene_document())
+        except (OSError, ValueError) as error:
+            self._show_status(f"Не удалось экспортировать сцену: {error}")
+            return
+        self._scene_path = path
+        self._tracks.mark_scene_saved()
+        self._show_status(f"Сцена сохранена: {path.name}", str(path))
+
+    @Slot()
+    def _open_scene(self) -> None:
+        directory = self._scene_path.parent if self._scene_path is not None else self._output_directory.parent
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Открыть сцену", str(directory), f"Сцена GuitarToTabs (*{SCENE_EXTENSION})",
+        )
+        if filename:
+            self.open_scene_file(Path(filename))
+
+    def open_scene_file(self, path: Path) -> None:
+        try:
+            document = load_scene(path)
+        except (OSError, ValueError) as error:
+            self._show_status(f"Не удалось открыть сцену: {error}")
+            return
+        if self._tracks.dirty and QMessageBox.question(
+            self, "Открыть сцену", "Текущая сцена содержит несохранённые правки. Открыть выбранную сцену?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self._tracks.open_scene(document)
+        self._scene_path = path
+        self._show_status(f"Сцена открыта: {path.name}", str(path))
+
+    @Slot(QImage)
+    def _show_frame(self, image: QImage) -> None:
+        self._frame_monitor.set_frame(image)
+        self._monitor_source.setCurrentWidget(self._frame_monitor)
+        self._monitor_label.setText("Просмотр дубля")
+        self._live_button.show()
+
+    @Slot()
+    def _show_live_monitor(self) -> None:
+        self._frame_monitor.set_frame(QImage())
+        self._monitor_source.setCurrentWidget(self._preview)
+        self._monitor_label.setText("Камера 1")
+        self._live_button.hide()
 
     def _show_status(self, message: str, details: str = "") -> None:
         self._status.setText(message)
@@ -155,6 +283,8 @@ class MainWindow(QMainWindow):
         idle = self._recording is None and not self._video.busy and session is None
         self._devices_action.setEnabled(idle and not self._close_after_recording)
         self._devices_button.setEnabled(idle and not self._close_after_recording)
+        self._open_scene_action.setEnabled(idle and not self._close_after_recording)
+        self._export_scene_action.setEnabled(idle and not self._close_after_recording)
         self._tracks.set_editing_enabled(idle and not self._close_after_recording)
 
         if session is None:
@@ -167,6 +297,48 @@ class MainWindow(QMainWindow):
         can_stop = session is not None and not session.stopping
         self._session_button.setEnabled((idle or can_stop) and not self._close_after_recording)
         self._set_recording_style(self._session_button, session is not None)
+        active = self._active_recording_modes()
+        waiting = not idle and not active
+        self._pause_button.setVisible(not idle or bool(self._paused_modes))
+        self._pause_button.setEnabled((bool(active) or (idle and bool(self._paused_modes))) and not self._close_after_recording)
+        self._pause_button.setText(
+            "Сохранение…" if waiting else "Продолжить запись" if idle else "Пауза записи"
+        )
+
+    def _active_recording_modes(self) -> tuple[str, ...]:
+        if self._session_recording is not None:
+            return () if self._session_recording.stopping else ("session",)
+        modes = []
+        if self._recording is not None and not self._audio_stopping:
+            modes.append("audio")
+        if self._video.busy and not self._video.stopping:
+            modes.append("video")
+        return tuple(modes)
+
+    @Slot()
+    def _toggle_recording_pause(self) -> None:
+        active = self._active_recording_modes()
+        if active:
+            self._paused_modes = active
+            if active == ("session",):
+                self._stop_session_recording()
+            else:
+                self._stop_audio()
+                self._video.stop()
+            return
+        if self._recording is not None or self._video.busy or self._session_recording is not None:
+            return
+        modes, self._paused_modes = self._paused_modes, ()
+        if modes == ("session",):
+            self._toggle_session_recording()
+        else:
+            if "audio" in modes:
+                self._toggle_audio()
+            if "video" in modes:
+                self._toggle_video()
+        if not self._active_recording_modes():
+            self._paused_modes = modes
+        self._update_shared_controls()
 
     @staticmethod
     def _set_recording_style(button: QPushButton, recording: bool) -> None:
@@ -195,6 +367,7 @@ class MainWindow(QMainWindow):
         if dialog.exec() == QDialog.DialogCode.Accepted:
             if devices:
                 self._configuration = dialog.audio_configuration()
+            self._tracks.show_live()
             self._preview.select_device(dialog.camera_device())
         dialog.deleteLater()
 
@@ -203,15 +376,18 @@ class MainWindow(QMainWindow):
         if self._session_recording is not None:
             return
         if self._recording is not None:
+            self._paused_modes = ()
             self._stop_audio()
             return
         if self._configuration is None:
             self._select_devices()
         if self._configuration is not None:
+            self._paused_modes = ()
             self._show_status("")
             self._start_audio(self._configuration)
 
     def _start_audio(self, configuration: AudioConfiguration, *, stem: str | None = None) -> None:
+        self._audio_stopping = False
         self._audio_button.setEnabled(False)
         self._audio_button.setText("Запуск аудиозаписи…")
         worker = RecordingThread(configuration, self._output_directory, self, stem=stem)
@@ -220,13 +396,15 @@ class MainWindow(QMainWindow):
         worker.finished.connect(self._audio_finished)
         self._recording = worker
         self._update_shared_controls()
+        self._tracks.prepare_recording(*(("video", "audio") if stem is not None else ("audio",)))
         worker.start()
 
     @Slot()
     def _audio_started(self) -> None:
         session = self._session_recording
-        if self._close_after_recording or (session is not None and session.stopping):
+        if self._close_after_recording or self._audio_stopping or (session is not None and session.stopping):
             return
+        self._tracks.recording_started("audio")
         self._audio_button.setText("Завершить аудиозапись")
         self._audio_button.setEnabled(session is None)
         self._set_recording_style(self._audio_button, True)
@@ -244,9 +422,12 @@ class MainWindow(QMainWindow):
 
     def _stop_audio(self) -> None:
         if self._recording is not None:
+            self._audio_stopping = True
+            self._tracks.recording_stopped("audio")
             self._audio_button.setText("Сохранение аудио…")
             self._audio_button.setEnabled(False)
             self._recording.request_stop()
+            self._update_shared_controls()
 
     @Slot()
     def _audio_finished(self) -> None:
@@ -254,6 +435,8 @@ class MainWindow(QMainWindow):
         if worker is None:
             return
         self._recording = None
+        self._audio_stopping = False
+        self._tracks.recording_stopped("audio")
         self._tracks.set_live_audio_peak(None)
         self._audio_button.setText("Начать аудиозапись")
         session = self._session_recording
@@ -270,9 +453,10 @@ class MainWindow(QMainWindow):
                 self._finish_session_recording()
             return
 
+        inserted = self._tracks.finish_recording({"audio": worker.output_path})
         if worker.error is not None:
             self._show_recording_error(f"Аудио: {worker.error}")
-        elif worker.output_path is not None:
+        elif worker.output_path is not None and inserted:
             self._show_status(f"Аудио сохранено: {worker.output_path.name}", str(worker.output_path))
         self._close_when_ready()
 
@@ -281,6 +465,7 @@ class MainWindow(QMainWindow):
         if self._session_recording is not None:
             return
         if self._video.busy:
+            self._paused_modes = ()
             self._video.stop()
             return
         if self._preview.device is None:
@@ -293,6 +478,7 @@ class MainWindow(QMainWindow):
 
         self._show_status("")
         try:
+            self._paused_modes = ()
             self._video.start()
         except (RuntimeError, OSError) as error:
             self._show_status(f"Видео: {error}")
@@ -311,6 +497,12 @@ class MainWindow(QMainWindow):
         )
         self._set_recording_style(self._video_button, self._video.busy)
         self._update_shared_controls()
+        if self._video.busy and not self._video.stopping:
+            self._tracks.prepare_recording("video")
+        if self._video.recording:
+            self._tracks.recording_started("video")
+        else:
+            self._tracks.recording_stopped("video")
 
     @Slot(object, str)
     def _video_finished(self, output_path: Path | None, error: str) -> None:
@@ -325,9 +517,10 @@ class MainWindow(QMainWindow):
                 self._finish_session_recording()
             return
 
+        inserted = self._tracks.finish_recording({"video": output_path})
         if error:
             self._show_recording_error(f"Видео: {error}")
-        elif output_path is not None:
+        elif output_path is not None and inserted:
             self._show_status(f"Видео сохранено: {output_path.name}", str(output_path))
         self._close_when_ready()
 
@@ -342,6 +535,7 @@ class MainWindow(QMainWindow):
     @Slot()
     def _toggle_session_recording(self) -> None:
         if self._session_recording is not None:
+            self._paused_modes = ()
             self._stop_session_recording()
             return
         if self._recording is not None or self._video.busy:
@@ -352,23 +546,13 @@ class MainWindow(QMainWindow):
             self._show_status("Выбери аудиовход и дождись изображения с камеры 1.")
             return
 
-        choice = QMessageBox.question(
-            self,
-            "Новый дубль",
-            "После успешной записи все клипы будут убраны со сцены. "
-            "В дорожки попадут файлы нового дубля. Начать запись?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if choice != QMessageBox.StandardButton.Yes:
-            return
-
         try:
             name = reserve_session_name(self._output_directory.parent)
         except (OSError, sqlite3.Error) as error:
             self._show_status(f"Не удалось создать сеанс: {error}")
             return
 
+        self._paused_modes = ()
         self._session_recording = SessionRecording(name)
         self._show_status("Ожидание сигнала с аудиовхода…")
         self._update_video_controls()
@@ -396,9 +580,10 @@ class MainWindow(QMainWindow):
         self._update_video_controls()
 
         paths = [path for path in (session.audio_path, session.video_path) if path is not None]
+        inserted = self._tracks.finish_recording({"video": session.video_path, "audio": session.audio_path})
         if session.audio_path is not None and session.video_path is not None and not session.errors:
-            self._tracks.show_take(session.audio_path, session.video_path)
-            self._show_status(f"Сеанс сохранён: {session.name}", "\n".join(map(str, paths)))
+            if inserted:
+                self._show_status(f"Сеанс сохранён: {session.name}", "\n".join(map(str, paths)))
         else:
             message = f"Сеанс {session.name} неполный. {' '.join(session.errors)}".strip()
             if paths:
@@ -417,6 +602,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._session_recording is None and self._recording is None and not self._video.busy:
+            self._tracks.shutdown()
             self._preview.select_device(None)
             super().closeEvent(event)
             return

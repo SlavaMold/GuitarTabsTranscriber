@@ -1,96 +1,126 @@
+# Workbench colors from the installed VS Code Dark 2026 theme.
+EDITOR = "#121314"
+PANEL = "#191a1b"
+DIVIDER = "#2a2b2c"
+TEXT = "#bbbebf"
+MUTED = "#858889"
+ACCENT = "#3994bc"
+
+
 WORKSPACE_STYLE = """
 QWidget#workspace {
-    background: #121720;
-    color: #e8edf5;
+    background: #121314;
+    color: #bbbebf;
 }
-QFrame#section {
-    background: #1a212c;
-    border: 1px solid #35404f;
-    border-radius: 10px;
+QFrame#section, QWidget#trackHeaders {
+    background: #191a1b;
+    border: 1px solid #2a2b2c;
 }
 QFrame#cameraCanvas, QScrollArea#tracksArea, QWidget#tracksContent {
-    background: #10151d;
-    border: 1px solid #303c4c;
-    border-radius: 6px;
+    background: #121314;
+    border: 1px solid #2a2b2c;
 }
 QWidget#tracksContent {
     border: 0;
 }
 QFrame#trackRow {
-    background: #202a38;
-    border: 1px solid #35475d;
-    border-radius: 6px;
+    background: #202122;
+    border-bottom: 1px solid #2a2b2c;
 }
-QLabel#trackTitle {
-    color: #edf2f9;
-    font-weight: 650;
+QLabel#trackTitle, QLabel#cameraTitle {
+    color: #bbbebf;
+    font-weight: 600;
 }
-QLabel#trackLevel {
-    color: #c2cedd;
+QLabel#trackLevel, QLabel#recordingStatus {
+    color: #a0a2a3;
     font-size: 11px;
 }
-QLabel#trackClip {
-    min-height: 30px;
+QLabel#timelineTime {
+    color: #a5d6ff;
     padding: 3px 7px;
-    background: #152233;
-    border-radius: 4px;
-    border: 1px solid #40516a;
+    font-family: Consolas, monospace;
+    background: #121314;
 }
 QProgressBar#trackMeter {
-    background: #0e141d;
-    border: 1px solid #425269;
-    border-radius: 3px;
+    background: #121314;
+    border: 1px solid #333536;
+    border-radius: 2px;
 }
 QProgressBar#trackMeter::chunk {
-    background: #52cc92;
+    background: #72c892;
 }
 QProgressBar#trackMeter[clipping="true"]::chunk {
-    background: #fa6375;
+    background: #f28772;
 }
 QLabel#sectionTitle {
-    color: #edf2f9;
-    font-size: 16px;
+    color: #bbbebf;
+    font-size: 15px;
     font-weight: 650;
 }
-QLabel#cameraTitle {
-    color: #c2cedd;
-    font-weight: 600;
+QPushButton, QToolButton {
+    color: #bbbebf;
+    background: #242526;
+    border: 1px solid #333536;
+    border-radius: 4px;
+    padding: 7px 12px;
 }
-QLabel#recordingStatus {
-    color: #b6c5d7;
+QPushButton#sessionButton {
+    color: #ffffff;
+    background: #297aa0;
+    border-color: #297aa0;
 }
-QPushButton {
-    color: #edf3fb;
-    background: #293647;
-    border: 1px solid #46566c;
-    border-radius: 6px;
-    padding: 8px 14px;
-    font-weight: 600;
+QPushButton:hover, QToolButton:hover {
+    background: #313233;
 }
-QPushButton#videoButton, QPushButton#sessionButton {
-    background: #27516b;
-    border-color: #477590;
+QPushButton#sessionButton:hover {
+    background: #2b7da3;
 }
-QPushButton:hover, QPushButton#videoButton:hover, QPushButton#sessionButton:hover {
-    background: #36546e;
+QPushButton:focus, QToolButton:focus {
+    border-color: #3994bc;
 }
-QPushButton:focus {
-    border-color: #a4ccf1;
+QPushButton[recording="true"], QPushButton#sessionButton[recording="true"] {
+    color: #f7e2dc;
+    background: #462725;
+    border-color: #a85a50;
 }
-QPushButton[recording="true"], QPushButton#videoButton[recording="true"],
-QPushButton#sessionButton[recording="true"] {
-    background: #61333e;
-    border-color: #ab6471;
+QPushButton:disabled, QPushButton#sessionButton:disabled, QToolButton:disabled {
+    color: #777879;
+    background: #202122;
+    border-color: #2a2b2c;
 }
-QPushButton:disabled, QPushButton#videoButton:disabled, QPushButton#sessionButton:disabled {
-    color: #a1aebe;
-    background: #242d39;
-    border-color: #384456;
+QPushButton#addTrackButton, QPushButton#timelineButton, QToolButton {
+    padding: 3px 6px;
 }
-QFrame#trackRow QPushButton {
-    padding: 5px 8px;
+QToolButton::menu-indicator {
+    image: none;
 }
-QPushButton#addTrackButton {
-    padding: 3px 12px;
+QMenu {
+    background: #202122;
+    color: #bfbfbf;
+    border: 1px solid #2a2b2c;
+}
+QMenu::item:selected {
+    background: #2e3a40;
+}
+QScrollBar:horizontal, QScrollBar:vertical {
+    background: #191a1b;
+    height: 11px;
+    width: 11px;
+    margin: 0;
+}
+QScrollBar::handle {
+    background: #555759;
+    min-width: 18px;
+    min-height: 18px;
+}
+QScrollBar::handle:hover {
+    background: #77797a;
+}
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0;
+    height: 0;
+}
+QScrollBar::add-page, QScrollBar::sub-page {
+    background: transparent;
 }
 """
