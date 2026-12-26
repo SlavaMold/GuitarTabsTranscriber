@@ -18,9 +18,9 @@ class AudioDevice:
 class AudioConfiguration:
     device: AudioDevice
     input_channel: int
-    samplerate: int
-    channels: int
-    blocksize: int
+    samplerate: int = 44100
+    channels: int = 1
+    blocksize: int = 256
 
 
 @dataclass
