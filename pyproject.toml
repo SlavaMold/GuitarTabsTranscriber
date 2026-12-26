@@ -25,3 +25,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "guitar_tabs_transcriber.ui" = ["GTT.ico"]
+"guitar_tabs_transcriber" = ["assets/metronome/*"]

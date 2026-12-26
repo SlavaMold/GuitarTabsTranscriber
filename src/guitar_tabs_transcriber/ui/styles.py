@@ -88,8 +88,13 @@ QPushButton:disabled, QPushButton#sessionButton:disabled, QToolButton:disabled {
     background: #202122;
     border-color: #2a2b2c;
 }
-QPushButton#addTrackButton, QPushButton#timelineButton, QToolButton {
+QPushButton#addTrackButton, QPushButton#timelineButton, QPushButton#metronomeButton, QToolButton {
     padding: 3px 6px;
+}
+QPushButton#metronomeButton:checked {
+    color: #dceeff;
+    background: #194b66;
+    border-color: #3994bc;
 }
 QToolButton::menu-indicator {
     image: none;

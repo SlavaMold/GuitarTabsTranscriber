@@ -55,6 +55,7 @@ def main() -> None:
     output = ROOT / "dist"
     output.mkdir(exist_ok=True)
     destination = output / EXE_NAME
+    metronome_sounds = ROOT / "src/guitar_tabs_transcriber/assets/metronome"
     with TemporaryDirectory(prefix="gtt-build-", dir=output) as directory:
         build_dir = Path(directory)
         version_file = build_dir / "version.txt"
@@ -65,6 +66,7 @@ def main() -> None:
                 "--name", APP_NAME, "--onefile", "--windowed", "--noupx",
                 "--icon", str(ICON_PATH), "--version-file", str(version_file),
                 "--add-data", f"{ICON_PATH}:guitar_tabs_transcriber/ui",
+                "--add-data", f"{metronome_sounds}:guitar_tabs_transcriber/assets/metronome",
                 "--distpath", str(build_dir), "--specpath", str(build_dir),
                 "--workpath", str(build_dir / "work"),
                 str(ICON_PATH.with_name("__main__.py")),

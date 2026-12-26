@@ -8,8 +8,8 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.io import wavfile
 
-SECOND = 1_000_000
-GRID_STEP = 100_000
+from .rhythm import FIXED_GRID, GRID_STEP as GRID_STEP, SECOND, Pulse
+
 MAX_TRACKS_PER_KIND = 5
 
 
@@ -54,8 +54,8 @@ def overlaps(start: int, end: int, clips: list[Clip]) -> bool:
     return any(start < clip.end and clip.start < end for clip in clips)
 
 
-def snap_time(position: int, edges: list[int]) -> int:
-    grid = round(position / GRID_STEP) * GRID_STEP
+def snap_time(position: int, edges: list[int], pulse: Pulse = FIXED_GRID) -> int:
+    grid = pulse.nearest(position)
     # An exact neighboring edge wins ties so consecutive clips can touch.
     return min((*edges, grid), key=lambda candidate: abs(candidate - position))
 
@@ -82,11 +82,10 @@ def trim_clip(clip: Clip, edge: str, position: int, neighbors: list[Clip]) -> Cl
     return replace(clip, duration=end - clip.start)
 
 
-def step_position(position: int, video_clips: list[Clip], direction: int, *, grid: bool) -> int:
-    if direction > 0:
-        grid_target = (position // GRID_STEP + 1) * GRID_STEP
-    else:
-        grid_target = max(0, ((position - 1) // GRID_STEP) * GRID_STEP)
+def step_position(
+    position: int, video_clips: list[Clip], direction: int, *, grid: bool, pulse: Pulse = FIXED_GRID,
+) -> int:
+    grid_target = pulse.step(position, direction)
     if not grid:
         # Prefer the visible video. At an edit boundary the preceding clip
         # can still supply the previous frame.

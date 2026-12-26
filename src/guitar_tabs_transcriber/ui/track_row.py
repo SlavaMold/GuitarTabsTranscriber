@@ -10,6 +10,7 @@ from ..scene import TrackKind
 from ..timeline import Clip
 
 TRACK_HEIGHT = 70
+TRACK_TITLES = {"audio": "Аудио", "video": "Видео", "tab": "Tab"}
 
 
 class TrackRow(QFrame):
@@ -17,7 +18,7 @@ class TrackRow(QFrame):
     file_requested = Signal(object)
     gain_edited = Signal()
 
-    def __init__(self, kind: TrackKind, number: int, media_directory: Path) -> None:
+    def __init__(self, kind: TrackKind, number: int, media_directory: Path | None = None) -> None:
         super().__init__()
         self.kind = kind
         self.number = number
@@ -27,14 +28,15 @@ class TrackRow(QFrame):
 
         self.setObjectName("trackRow")
         self.setFixedHeight(TRACK_HEIGHT)
-        title = QLabel(f"{'Аудио' if kind == 'audio' else 'Видео'} {number}")
+        title = QLabel(f"{TRACK_TITLES[kind]} {number}")
         title.setObjectName("trackTitle")
         self._actions = QToolButton()
         self._actions.setText("⋯")
         self._actions.setAccessibleName(f"Управление дорожкой {title.text()}")
         self._actions.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self._actions)
-        menu.addAction("Открыть файл…", self._choose_file)
+        if kind != "tab":
+            menu.addAction("Открыть файл…", self._choose_file)
         menu.addAction("Удалить дорожку…", self.remove_requested.emit)
         self._actions.setMenu(menu)
         title_row = QHBoxLayout()
@@ -44,7 +46,7 @@ class TrackRow(QFrame):
         layout.setContentsMargins(8, 3, 8, 4)
         layout.setSpacing(2)
         layout.addLayout(title_row)
-        if kind == "video":
+        if kind != "audio":
             layout.addStretch()
             return
 

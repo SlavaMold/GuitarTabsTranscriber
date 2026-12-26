@@ -1,17 +1,20 @@
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal
 
-from .timeline import GRID_STEP, MAX_TRACKS_PER_KIND, Clip
+from .rhythm import GRID_STEP, ProjectSettings
+from .timeline import MAX_TRACKS_PER_KIND, Clip
 
 SCENE_EXTENSION = ".gttscene"
 SCENE_FORMAT = "guitartotabs-scene"
-SCENE_VERSION = 1
+SCENE_VERSION = 2
 HISTORY_LIMIT = 50
-TrackKind = Literal["audio", "video"]
+MediaKind = Literal["audio", "video"]
+TrackKind = Literal["audio", "video", "tab"]
+TRACK_KINDS = ("audio", "video", "tab")
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,7 @@ class TrackState:
 class SceneState:
     position: int = 0
     tracks: tuple[TrackState, ...] = ()
+    settings: ProjectSettings = ProjectSettings()
 
 
 @dataclass(frozen=True)
@@ -82,12 +86,11 @@ def save_scene(destination: Path, document: SceneDocument) -> None:
             if track.kind == "audio":
                 entry["volume_percent"] = track.volume
             tracks.append(entry)
-        return {"playhead_us": state.position, "tracks": tracks}
+        return {"playhead_us": state.position, "tracks": tracks, "settings": asdict(state.settings)}
 
     payload = {
         "format": SCENE_FORMAT,
         "version": SCENE_VERSION,
-        "grid_us": GRID_STEP,
         "scene": encode(document.scene),
         "history": {
             "undo": [encode(state) for state in document.undo[-HISTORY_LIMIT:]],
@@ -121,9 +124,10 @@ def load_scene(source: Path) -> SceneDocument:
         payload = json.load(stream)
 
     try:
-        if payload["format"] != SCENE_FORMAT or _integer(payload["version"], 1) != SCENE_VERSION:
+        version = _integer(payload["version"], 1)
+        if payload["format"] != SCENE_FORMAT or version not in (1, SCENE_VERSION):
             raise ValueError("Версия файла сцены не поддерживается.")
-        if _integer(payload["grid_us"], 1) != GRID_STEP:
+        if version == 1 and _integer(payload["grid_us"], 1) != GRID_STEP:
             raise ValueError("Размер сетки файла сцены не поддерживается.")
         assets = {
             key: Path(os.path.abspath(source.parent / path))
@@ -131,21 +135,21 @@ def load_scene(source: Path) -> SceneDocument:
         }
         history = payload.get("history", {})
         return SceneDocument(
-            _decode_state(payload["scene"], assets),
-            tuple(_decode_state(state, assets) for state in history.get("undo", [])[-HISTORY_LIMIT:]),
-            tuple(_decode_state(state, assets) for state in history.get("redo", [])[-HISTORY_LIMIT:]),
+            _decode_state(payload["scene"], assets, version),
+            tuple(_decode_state(state, assets, version) for state in history.get("undo", [])[-HISTORY_LIMIT:]),
+            tuple(_decode_state(state, assets, version) for state in history.get("redo", [])[-HISTORY_LIMIT:]),
         )
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError("Некорректная структура файла сцены.") from error
 
 
-def _decode_state(data: dict, assets: dict[str, Path]) -> SceneState:
+def _decode_state(data: dict, assets: dict[str, Path], version: int) -> SceneState:
     tracks = []
     occupied: dict[str, list[tuple[int, int]]] = {"audio": [], "video": []}
-    numbers: dict[str, set[int]] = {"audio": set(), "video": set()}
+    numbers: dict[str, set[int]] = {kind: set() for kind in TRACK_KINDS}
     for raw_track in data["tracks"]:
         kind = raw_track["kind"]
-        if kind not in ("audio", "video"):
+        if kind not in (TRACK_KINDS if version >= 2 else ("audio", "video")):
             raise ValueError("Неизвестный тип дорожки.")
         number = _integer(raw_track["number"], 1)
         if number in numbers[kind] or len(numbers[kind]) >= MAX_TRACKS_PER_KIND:
@@ -153,6 +157,8 @@ def _decode_state(data: dict, assets: dict[str, Path]) -> SceneState:
         numbers[kind].add(number)
         volume = _integer(raw_track.get("volume_percent", 100), 0, 200)
         clips = []
+        if kind == "tab" and raw_track["clips"]:
+            raise ValueError("Дорожка табов не принимает медиафайлы.")
         for raw_clip in raw_track["clips"]:
             start = _integer(raw_clip["start_us"])
             length = _integer(raw_clip["duration_us"], 1)
@@ -167,4 +173,5 @@ def _decode_state(data: dict, assets: dict[str, Path]) -> SceneState:
         intervals.sort()
         if any(left[1] > right[0] for left, right in zip(intervals, intervals[1:])):
             raise ValueError("Клипы одного типа перекрываются.")
-    return SceneState(_integer(data["playhead_us"]), tuple(tracks))
+    settings = ProjectSettings(**data["settings"]) if version >= 2 else ProjectSettings(grid_division=0)
+    return SceneState(_integer(data["playhead_us"]), tuple(tracks), settings)

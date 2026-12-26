@@ -31,9 +31,13 @@ from . import APP_NAME, ICON_PATH
 from .camera_preview import CameraPreview
 from .devices_dialog import DevicesDialog
 from .frame_monitor import FrameMonitor
+from .metronome import Metronome
+from .notes_dialog import NotesDialog
+from .project_settings_dialog import ProjectSettingsDialog
 from .recording_thread import RecordingThread
 from .styles import WORKSPACE_STYLE
 from .tracks_panel import TracksPanel
+from .tuner_dialog import TunerDialog
 
 
 @dataclass
@@ -60,6 +64,7 @@ class MainWindow(QMainWindow):
         self._audio_stopping = False
         self._paused_modes: tuple[str, ...] = ()
         self._scene_path: Path | None = None
+        self._tuner: TunerDialog | None = None
 
         self._session = QMediaCaptureSession(self)
         self._preview = CameraPreview(self._session)
@@ -86,11 +91,15 @@ class MainWindow(QMainWindow):
         self._redo_action = scene.addAction("Повторить правку")
         self._redo_action.setShortcut(QKeySequence.StandardKey.Redo)
         self._redo_action.setEnabled(False)
-        options = self.menuBar().addMenu("&Параметры")
+        options = self.menuBar().addMenu("&Настройки")
+        self._project_settings_action = options.addAction("Параметры проекта…", self._project_settings)
         self._devices_action = options.addAction("&Устройства…")
         self._devices_action.triggered.connect(self._select_devices)
         self._devices_button = QPushButton("Устройства…")
         self._devices_button.clicked.connect(self._select_devices)
+        analysis = self.menuBar().addMenu("&Анализ")
+        self._tuner_action = analysis.addAction("Тюнер в реальном времени…", self._open_tuner)
+        self._notes_action = analysis.addAction("Определить ноты…", self._analyse_notes)
 
         self._audio_button = QPushButton("Начать аудиозапись")
         self._audio_button.clicked.connect(self._toggle_audio)
@@ -108,6 +117,7 @@ class MainWindow(QMainWindow):
         self._status.setTextFormat(Qt.TextFormat.PlainText)
         self._status.setWordWrap(True)
 
+        self._metronome = Metronome(self)
         self._build_workspace()
         QApplication.instance().installEventFilter(self)
 
@@ -183,6 +193,10 @@ class MainWindow(QMainWindow):
         self._tracks.live_requested.connect(self._show_live_monitor)
         self._tracks.playback_error.connect(self._show_status)
         self._tracks.history_changed.connect(self._update_scene_history)
+        self._tracks.settings_changed.connect(self._metronome.set_rhythm)
+        self._tracks.metronome_toggled.connect(self._metronome.set_enabled)
+        self._tracks.transport_changed.connect(self._metronome.set_transport)
+        self._tracks.transport_position.connect(self._metronome.update_transport)
         self._undo_action.triggered.connect(self._tracks.undo)
         self._redo_action.triggered.connect(self._tracks.redo)
         self._live_button.clicked.connect(self._tracks.show_live)
@@ -203,6 +217,42 @@ class MainWindow(QMainWindow):
     def _update_scene_history(self, can_undo: bool, can_redo: bool) -> None:
         self._undo_action.setEnabled(can_undo)
         self._redo_action.setEnabled(can_redo)
+
+    @Slot()
+    def _project_settings(self) -> None:
+        sounds_directory = self._output_directory.parent.parent / "metronome"
+        dialog = ProjectSettingsDialog(self._tracks.project_settings, self._metronome.sounds, sounds_directory, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._tracks.set_project_settings(dialog.project())
+            sounds = dialog.sounds()
+            self._metronome.set_sounds(sounds)
+            sounds.save()
+        dialog.deleteLater()
+
+    @Slot()
+    def _open_tuner(self) -> None:
+        if self._recording is not None or self._video.busy or self._session_recording is not None:
+            return
+        if self._configuration is None:
+            self._select_devices()
+        if self._configuration is None:
+            self._show_status("Выбери вход ASIO для тюнера.")
+            return
+        self._tracks.pause_playback()
+        if self._tuner is None:
+            self._tuner = TunerDialog(self)
+        self._tuner.set_configuration(self._configuration)
+        self._tuner.exec()
+
+    @Slot()
+    def _analyse_notes(self) -> None:
+        clips = self._tracks.audio_clips()
+        if not clips:
+            self._show_status("Добавь или запиши аудиоклип, чтобы определить ноты.")
+            return
+        dialog = NotesDialog(clips, self)
+        dialog.exec()
+        dialog.deleteLater()
 
     @Slot()
     def _export_scene(self) -> None:
@@ -283,6 +333,9 @@ class MainWindow(QMainWindow):
         idle = self._recording is None and not self._video.busy and session is None
         self._devices_action.setEnabled(idle and not self._close_after_recording)
         self._devices_button.setEnabled(idle and not self._close_after_recording)
+        self._project_settings_action.setEnabled(idle and not self._close_after_recording)
+        self._tuner_action.setEnabled(idle and not self._close_after_recording)
+        self._notes_action.setEnabled(idle and not self._close_after_recording)
         self._open_scene_action.setEnabled(idle and not self._close_after_recording)
         self._export_scene_action.setEnabled(idle and not self._close_after_recording)
         self._tracks.set_editing_enabled(idle and not self._close_after_recording)
@@ -602,6 +655,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._session_recording is None and self._recording is None and not self._video.busy:
+            self._metronome.set_enabled(False)
             self._tracks.shutdown()
             self._preview.select_device(None)
             super().closeEvent(event)

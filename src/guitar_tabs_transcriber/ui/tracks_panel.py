@@ -19,7 +19,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..audio.timeline_playback import TimelinePlayback
-from ..scene import HISTORY_LIMIT, ClipState, SceneDocument, SceneState, TrackKind, TrackState
+from ..rhythm import ProjectSettings
+from ..scene import HISTORY_LIMIT, TRACK_KINDS, ClipState, MediaKind, SceneDocument, SceneState, TrackKind, TrackState
 from ..timeline import MAX_TRACKS_PER_KIND, Clip, read_clip_header, split_clip, step_position
 from ..video.timeline_preview import TimelinePreview
 from .clip_loader import ClipLoader
@@ -32,16 +33,20 @@ class TracksPanel(QWidget):
     playback_error = Signal(str)
     live_requested = Signal()
     history_changed = Signal(bool, bool)
+    settings_changed = Signal(object)
+    metronome_toggled = Signal(bool)
+    transport_changed = Signal(bool, "qlonglong")
+    transport_position = Signal("qlonglong")
 
     def __init__(self, audio_directory: Path, video_directory: Path) -> None:
         super().__init__()
         self._directories = {"audio": audio_directory, "video": video_directory}
-        self._numbers = {"audio": 0, "video": 0}
+        self._numbers = dict.fromkeys(TRACK_KINDS, 0)
         self._rows: list[TrackRow] = []
         self._undo: list[SceneState] = []
         self._redo: list[SceneState] = []
         self._committed = SceneState()
-        self._saved_tracks = ()
+        self._saved_state = SceneState()
         self._clip_details: dict[tuple[TrackKind, Path], Clip] = {}
         self._jobs: dict[int, tuple[TrackKind, ClipLoader]] = {}
         self._job_serial = 0
@@ -76,21 +81,30 @@ class TracksPanel(QWidget):
         self._add.setAccessibleName("Добавить дорожку")
         self._add.setToolTip("Добавить дорожку")
         menu = QMenu(self._add)
-        self._add_audio = menu.addAction("Аудиодорожка", lambda: self.add_track("audio"))
-        self._add_video = menu.addAction("Видеодорожка", lambda: self.add_track("video"))
+        self._track_actions = {
+            kind: menu.addAction(label, lambda checked=False, kind=kind: self.add_track(kind))
+            for kind, label in zip(TRACK_KINDS, ("Аудиодорожка", "Видеодорожка", "Tab-дорожка"))
+        }
         self._add.setMenu(menu)
 
         header = QHBoxLayout()
         header.addWidget(title)
+        header.addWidget(self._add)
         header.addStretch()
+        metronome = QPushButton("Метроном")
+        metronome.setObjectName("metronomeButton")
+        metronome.setCheckable(True)
+        metronome.setToolTip("Включить или отключить метроном")
+        metronome.toggled.connect(self.metronome_toggled)
+        header.addWidget(metronome)
         self._time = QLabel(time_label(0))
         self._time.setObjectName("timelineTime")
         header.addWidget(self._time)
-        for text, direction, grid in (("−0,1 с", -1, True), ("‹ Кадр", -1, False),
-                                      ("Кадр ›", 1, False), ("+0,1 с", 1, True)):
+        for text, direction, grid in (("‹ Сетка", -1, True), ("‹ Кадр", -1, False),
+                                      ("Кадр ›", 1, False), ("Сетка ›", 1, True)):
             button = QPushButton(text)
             button.setObjectName("timelineButton")
-            button.setToolTip("Шаг по сетке 0,1 с" if grid else "Шаг по кадрам видеоклипа")
+            button.setToolTip("Шаг по сетке проекта" if grid else "Шаг по кадрам видеоклипа")
             button.clicked.connect(lambda _=False, d=direction, g=grid: self._step(d, g))
             header.addWidget(button)
         self._play = QPushButton("Воспроизвести")
@@ -99,7 +113,6 @@ class TracksPanel(QWidget):
         self._play.clicked.connect(self.toggle_playback)
         self._playback.playing_changed.connect(self._playing_changed)
         header.addWidget(self._play)
-        header.addWidget(self._add)
 
         controls = QWidget()
         controls.setObjectName("trackHeaders")
@@ -143,10 +156,11 @@ class TracksPanel(QWidget):
             return None
         number = number if number is not None else self._numbers[kind] + 1
         self._numbers[kind] = max(self._numbers[kind], number)
-        row = TrackRow(kind, number, self._directories[kind])
+        row = TrackRow(kind, number, self._directories.get(kind))
         row.set_volume(volume)
         row.remove_requested.connect(lambda: self._remove_track(row))
-        row.file_requested.connect(lambda path: self._append_files([(row.kind, path)], row))
+        if kind != "tab":
+            row.file_requested.connect(lambda path: self._append_files([(kind, path)], row))
         row.gain_edited.connect(self._remember_edit)
         self._row_layout.insertWidget(len(self._rows) + 1, row)
         self._rows.append(row)
@@ -161,9 +175,9 @@ class TracksPanel(QWidget):
         return sum(row.kind == kind for row in self._rows)
 
     def _update_actions(self) -> None:
-        self._add_audio.setEnabled(self._track_count("audio") < MAX_TRACKS_PER_KIND)
-        self._add_video.setEnabled(self._track_count("video") < MAX_TRACKS_PER_KIND)
-        self._add.setEnabled(self._editing_enabled and (self._add_audio.isEnabled() or self._add_video.isEnabled()))
+        for kind, action in self._track_actions.items():
+            action.setEnabled(self._track_count(kind) < MAX_TRACKS_PER_KIND)
+        self._add.setEnabled(self._editing_enabled and any(action.isEnabled() for action in self._track_actions.values()))
         self.history_changed.emit(self._editing_enabled and bool(self._undo), self._editing_enabled and bool(self._redo))
 
     def set_editing_enabled(self, enabled: bool) -> None:
@@ -178,7 +192,7 @@ class TracksPanel(QWidget):
         for row in self._rows:
             row.set_editing_enabled(enabled)
 
-    def prepare_recording(self, *kinds: TrackKind) -> None:
+    def prepare_recording(self, *kinds: MediaKind) -> None:
         position = self._duration()
         last_row = None
         for kind in kinds:
@@ -197,19 +211,24 @@ class TracksPanel(QWidget):
             self._update_recording()
             self._vertical.ensureWidgetVisible(last_row, 0, 0)
 
-    def recording_started(self, kind: TrackKind) -> None:
+    def recording_started(self, kind: MediaKind) -> None:
         row = self._recording_row(kind)
         if row is not None and self._canvas.recording[row].started_ns is None:
             self._canvas.recording[row].started_ns = monotonic_ns()
-            self._recording_timer.start()
+            if not self._recording_timer.isActive():
+                self._recording_timer.start()
+                self.transport_changed.emit(True, self._canvas.position)
 
-    def recording_stopped(self, kind: TrackKind) -> None:
+    def recording_stopped(self, kind: MediaKind) -> None:
         row = self._recording_row(kind)
         if row is not None:
             self._update_recording()
             self._canvas.recording[row].started_ns = None
-        if not any(span.started_ns is not None for span in self._canvas.recording.values()):
+        if self._recording_timer.isActive() and not any(
+            span.started_ns is not None for span in self._canvas.recording.values()
+        ):
             self._recording_timer.stop()
+            self.transport_changed.emit(False, self._canvas.position)
 
     def _recording_row(self, kind: TrackKind) -> TrackRow | None:
         return next((row for row in self._canvas.recording if row.kind == kind), None)
@@ -222,6 +241,8 @@ class TracksPanel(QWidget):
         if self._canvas.recording:
             recording_end = max(span.end for span in self._canvas.recording.values())
             self._show_recording_position(max(self._duration(), recording_end))
+            if self._recording_timer.isActive():
+                self.transport_position.emit(self._canvas.position)
 
     def _show_recording_position(self, position: int) -> None:
         self._canvas.position = position
@@ -230,7 +251,7 @@ class TracksPanel(QWidget):
         self._time.setToolTip("")
         self._follow_cursor(recording=True)
 
-    def finish_recording(self, files: dict[TrackKind, Path | None]) -> bool:
+    def finish_recording(self, files: dict[MediaKind, Path | None]) -> bool:
         inserted = True
         added = False
         for kind, path in files.items():
@@ -261,7 +282,7 @@ class TracksPanel(QWidget):
                 self._committed = replace(self._committed, position=self._duration())
         return inserted
 
-    def _append_files(self, files: list[tuple[TrackKind, Path]], target: TrackRow | None = None) -> bool:
+    def _append_files(self, files: list[tuple[MediaKind, Path]], target: TrackRow | None = None) -> bool:
         position = self._duration()
         added = sum(self._import_clip(kind, path, position, target) is not None for kind, path in files)
         if added:
@@ -275,7 +296,7 @@ class TracksPanel(QWidget):
         return added == len(files)
 
     def _import_clip(
-        self, kind: TrackKind, filename: Path, position: int, row: TrackRow | None,
+        self, kind: MediaKind, filename: Path, position: int, row: TrackRow | None,
     ) -> Clip | None:
         path = filename.absolute()
         try:
@@ -351,6 +372,26 @@ class TracksPanel(QWidget):
     def _videos(self) -> list[Clip]:
         return [clip for row in self._rows if row.kind == "video" for clip in row.clips if not clip.problem]
 
+    def audio_clips(self) -> tuple[ClipState, ...]:
+        return tuple(sorted(
+            (ClipState.from_clip(clip) for row in self._rows if row.kind == "audio" for clip in row.clips),
+            key=lambda clip: clip.start,
+        ))
+
+    @property
+    def project_settings(self) -> ProjectSettings:
+        return self._canvas.settings
+
+    def set_project_settings(self, settings: ProjectSettings) -> None:
+        if settings != self.project_settings:
+            self._apply_settings(settings)
+            self._remember_edit()
+
+    def _apply_settings(self, settings: ProjectSettings) -> None:
+        self._canvas.settings = settings
+        self._canvas.update()
+        self.settings_changed.emit(settings)
+
     def _snapshot(self) -> SceneState:
         tracks = tuple(
             TrackState(row.kind, row.number, row.volume, tuple(
@@ -359,17 +400,17 @@ class TracksPanel(QWidget):
             for row in self._rows if row not in self._temporary_rows
         )
         position = self._committed.position if self._canvas.recording else self._canvas.position
-        return SceneState(position, tracks)
+        return SceneState(position, tracks, self.project_settings)
 
     @property
     def dirty(self) -> bool:
-        return self._snapshot().tracks != self._saved_tracks
+        return replace(self._snapshot(), position=0) != self._saved_state
 
     def scene_document(self) -> SceneDocument:
         return SceneDocument(self._snapshot(), tuple(self._undo), tuple(self._redo))
 
     def mark_scene_saved(self) -> None:
-        self._saved_tracks = self._snapshot().tracks
+        self._saved_state = replace(self._snapshot(), position=0)
 
     def open_scene(self, document: SceneDocument) -> None:
         self._cancel_jobs()
@@ -385,7 +426,7 @@ class TracksPanel(QWidget):
             row.hide()
             row.deleteLater()
         self._rows.clear()
-        self._numbers = {"audio": 0, "video": 0}
+        self._numbers = dict.fromkeys(TRACK_KINDS, 0)
         for track in state.tracks:
             row = self.add_track(track.kind, number=track.number, volume=track.volume, remember=False)
             if row is not None:
@@ -394,13 +435,14 @@ class TracksPanel(QWidget):
                     row.clips.append(clip)
                     self._load_details(track.kind, clip)
         self._committed = state
+        self._apply_settings(state.settings)
         self._media_changed()
         self._seek(state.position)
         self._follow_cursor()
 
     def _remember_edit(self) -> None:
         current = self._snapshot()
-        if current.tracks != self._committed.tracks:
+        if current != replace(self._committed, position=current.position):
             self._undo.append(self._committed)
             self._undo[:] = self._undo[-HISTORY_LIMIT:]
             self._redo.clear()
@@ -436,7 +478,9 @@ class TracksPanel(QWidget):
 
     def _step(self, direction: int, grid: bool) -> None:
         if self._editing_enabled:
-            position = step_position(self._canvas.position, self._videos(), direction, grid=grid)
+            position = step_position(
+                self._canvas.position, self._videos(), direction, grid=grid, pulse=self.project_settings.grid,
+            )
             self._seek(position)
             self._follow_cursor()
 
@@ -447,6 +491,9 @@ class TracksPanel(QWidget):
         self._revision += 1
         self._preview_key = None
         self._set_position(position)
+
+    def pause_playback(self) -> None:
+        self._playback.pause()
 
     def toggle_playback(self) -> None:
         if self._playback.playing:
@@ -464,11 +511,13 @@ class TracksPanel(QWidget):
 
     def _playing_changed(self, playing: bool) -> None:
         self._play.setText("Пауза" if playing else "Воспроизвести")
+        self.transport_changed.emit(playing, self._canvas.position)
 
     @Slot("qlonglong")
     def _playback_position(self, position: int) -> None:
         self._set_position(position)
         self._follow_cursor()
+        self.transport_position.emit(position)
 
     def _set_position(self, position: int) -> None:
         self._canvas.position = position

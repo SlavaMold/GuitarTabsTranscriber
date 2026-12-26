@@ -4,7 +4,8 @@ from PySide6.QtCore import QPoint, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QContextMenuEvent, QMouseEvent, QPainter, QPaintEvent, QPen, QPolygon
 from PySide6.QtWidgets import QMenu, QWidget
 
-from ..timeline import GRID_STEP, SECOND, Clip, overlaps, snap_time, trim_clip
+from ..rhythm import SECOND, ProjectSettings
+from ..timeline import Clip, overlaps, snap_time, trim_clip
 from .styles import ACCENT, DIVIDER, EDITOR, MUTED, PANEL, TEXT
 from .track_row import TRACK_HEIGHT, TrackRow
 
@@ -39,6 +40,7 @@ class TimelineCanvas(QWidget):
         self.rows = rows
         self.recording: dict[TrackRow, RecordingSpan] = {}
         self.position = 0
+        self.settings = ProjectSettings()
         self.editing_enabled = True
         self._pressed: TrackRow | None = None
         self._clip: Clip | None = None
@@ -71,21 +73,16 @@ class TimelineCanvas(QWidget):
         painter = QPainter(self)
         painter.fillRect(event.rect(), QColor(EDITOR))
         painter.fillRect(0, 0, self.width(), RULER_HEIGHT, QColor(PANEL))
-        first = max(0, self.time_at(event.rect().left()) // GRID_STEP)
-        last = self.time_at(event.rect().right()) // GRID_STEP + 1
-        for tick in range(first, last + 1):
-            time = tick * GRID_STEP
-            x = self.x_at(time)
-            major = time % SECOND == 0
-            painter.setPen(QColor("#383b3c" if major else DIVIDER))
-            painter.drawLine(x, RULER_HEIGHT - (9 if major else 4), x, self.height())
-            if major:
-                painter.setPen(QColor(MUTED))
-                painter.drawText(x + 4, 15, time_label(time)[:-4])
+        self._paint_grid(painter, event.rect())
         painter.setPen(QColor(DIVIDER))
         for index, row in enumerate(self.rows):
             y = RULER_HEIGHT + index * TRACK_HEIGHT
             painter.drawLine(0, y, self.width(), y)
+            if row.kind == "tab":
+                painter.setPen(QColor("#65727c"))
+                for string in range(6):
+                    string_y = y + 15 + string * 8
+                    painter.drawLine(event.rect().left(), string_y, event.rect().right(), string_y)
             for clip in row.clips:
                 self._paint_clip(painter, row, clip, index, event.rect())
             span = self.recording.get(row)
@@ -102,6 +99,24 @@ class TimelineCanvas(QWidget):
             painter.setBrush(cursor)
             painter.drawPolygon(QPolygon([QPoint(x - 5, 18), QPoint(x + 5, 18), QPoint(x, 25)]))
             painter.drawLine(x, 24, x, self.height())
+
+    def _paint_grid(self, painter: QPainter, visible: QRect) -> None:
+        first, last = self.time_at(visible.left() - 1), self.time_at(visible.right() + 1)
+        grid, beat = self.settings.grid, self.settings.beat
+        painter.setPen(QColor(DIVIDER))
+        for tick in grid.indices(first, last):
+            x = self.x_at(grid.at(tick))
+            painter.drawLine(x, RULER_HEIGHT - 4, x, self.height())
+        for tick in beat.indices(first, last):
+            x = self.x_at(beat.at(tick))
+            bar = tick % self.settings.beats_per_bar == 0
+            painter.setPen(QColor("#535c68" if bar else "#383b3c"))
+            painter.drawLine(x, RULER_HEIGHT - (11 if bar else 7), x, self.height())
+
+        painter.setPen(QColor(MUTED))
+        for second in range(max(0, (first - SECOND) // SECOND), last // SECOND + 1):
+            time = second * SECOND
+            painter.drawText(self.x_at(time) + 4, 15, time_label(time)[:-4])
 
     def _clip_rect(self, clip: Clip, index: int) -> QRect:
         return self._span_rect(clip.start, clip.end, index)
@@ -204,7 +219,8 @@ class TimelineCanvas(QWidget):
             base = original.start if self._edge == "left" else original.end
             position = base + self.time_at(point.x()) - self.time_at(self._press_x)
             if not free:
-                position = snap_time(position, [edge for other in others for edge in (other.start, other.end)])
+                edges = [edge for other in others for edge in (other.start, other.end)]
+                position = snap_time(position, edges, self.settings.grid)
             updated = trim_clip(original, self._edge, position, others)
             clip.start, clip.duration, clip.source_start = updated.start, updated.duration, updated.source_start
         else:
@@ -213,7 +229,7 @@ class TimelineCanvas(QWidget):
             position = max(0, self.time_at(point.x()) - self._drag_offset)
             if not free:
                 edges = [edge for other in others for edge in (other.end, other.start - clip.duration) if edge >= 0]
-                position = snap_time(position, edges)
+                position = snap_time(position, edges, self.settings.grid)
             if target.kind != row.kind or overlaps(position, position + clip.duration, others):
                 self.setCursor(Qt.CursorShape.ForbiddenCursor)
                 return

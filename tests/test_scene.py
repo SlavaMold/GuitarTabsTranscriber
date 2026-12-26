@@ -3,10 +3,27 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from guitar_tabs_transcriber.rhythm import ProjectSettings
 from guitar_tabs_transcriber.scene import ClipState, SceneDocument, SceneState, TrackState, load_scene, save_scene
 
 
 class SceneTests(unittest.TestCase):
+    def test_reopens_old_scene_and_saves_musical_settings_and_tab_history(self) -> None:
+        old = {
+            "format": "guitartotabs-scene", "version": 1, "grid_us": 100_000, "sources": {},
+            "scene": {"playhead_us": 12345, "tracks": [{"kind": "audio", "number": 1, "clips": []}]},
+        }
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "project.gttscene"
+            path.write_text(json.dumps(old), encoding="utf-8")
+            legacy = load_scene(path).scene
+            self.assertEqual(legacy.settings.grid_division, 0)
+            tab = TrackState("tab", 1, 100, ())
+            new = SceneState(legacy.position, (*legacy.tracks, tab), ProjectSettings(140, 5, 4, 16))
+            document = SceneDocument(new, (legacy,))
+            save_scene(path, document)
+            self.assertEqual(load_scene(path), document)
+
     def test_round_trip_relinks_relative_sources_and_preserves_edit_history(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
